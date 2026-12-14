@@ -1,9 +1,3 @@
-"""Пользовательский интерфейс («UI») на Streamlit.
-
-Каждое окно из диаграммы классов реализовано отдельным классом,
-переключение экранов централизовано выполняет МенеджерОкон
-(паттерн Mediator / Navigator, как описано в разделе 12 отчёта).
-"""
 from __future__ import annotations
 
 from datetime import date, timedelta
@@ -11,486 +5,560 @@ from typing import Dict, List, Optional
 
 import streamlit as st
 
-from models import Бронирование, Гость, КатегорияНомера, Номер, Отзыв
+from models import Booking, Guest, Review, Room, RoomCategory
 from services import (
-    СервисБронирования,
-    СервисОтзывов,
-    РепозиторийБронирований,
-    РепозиторийНомеров,
-    количествоНочей,
+    BookingRepository,
+    BookingService,
+    ReviewService,
+    RoomRepository,
+    count_nights,
 )
 
 
-def _деньги(сумма: float) -> str:
-    return f"{сумма:,.0f} BYN".replace(",", " ")
+def format_money(amount: float) -> str:
+    return f"{amount:,.0f} BYN".replace(",", " ")
 
 
-def _flash(тип: str, текст: str) -> None:
-    st.session_state["_flash"] = (тип, текст)
+def set_flash(kind: str, text: str) -> None:
+    st.session_state["_flash"] = (kind, text)
 
 
-def _показать_flash() -> None:
-    сообщение = st.session_state.pop("_flash", None)
-    if сообщение:
-        getattr(st, сообщение[0])(сообщение[1])
+def show_flash() -> None:
+    message = st.session_state.pop("_flash", None)
+    if message:
+        getattr(st, message[0])(message[1])
 
 
-class ГлавноеОкно:
-    def __init__(self, менеджер: "МенеджерОкон") -> None:
-        self.менеджер = менеджер
+class MainWindow:
+    def __init__(self, manager: "WindowManager") -> None:
+        self.manager = manager
 
-    def отрисовать(self) -> None:
+    def render(self) -> None:
         st.title("Главное окно")
         st.caption("Система управления отелем")
         if st.button("Подобрать и забронировать номер"):
-            self.нажатьПерейтиКПоиску()
+            self.press_go_to_search()
         if st.button("Оставить отзыв о проживании"):
-            self.нажатьПерейтиКОтзывам()
+            self.press_go_to_reviews()
         if st.button("Панель администратора ресепшена"):
-            self.нажатьПерейтиКАдминистрированию()
+            self.press_go_to_admin()
         if st.button("Управление номерным фондом"):
-            self.нажатьПерейтиКУправлениюНомерами()
+            self.press_go_to_room_management()
         if st.button("Выход"):
-            self.нажатьВыход()
+            self.press_exit()
 
-    def нажатьПерейтиКПоиску(self) -> None:
-        self.менеджер.показатьОкноПоиска()
+    def press_go_to_search(self) -> None:
+        self.manager.show_search_window()
 
-    def нажатьПерейтиКАдминистрированию(self) -> None:
-        self.менеджер.показатьПанельАдминистратора()
+    def press_go_to_admin(self) -> None:
+        self.manager.show_admin_panel()
 
-    def нажатьПерейтиКУправлениюНомерами(self) -> None:
-        self.менеджер.показатьОкноУправленияНомерами()
+    def press_go_to_room_management(self) -> None:
+        self.manager.show_room_management()
 
-    def нажатьПерейтиКОтзывам(self) -> None:
-        self.менеджер.показатьОкноОтзыва()
+    def press_go_to_reviews(self) -> None:
+        self.manager.show_review_window()
 
-    def нажатьВыход(self) -> None:
+    def press_exit(self) -> None:
         st.warning("Работа приложения завершена. Закройте вкладку, чтобы выйти.")
         st.stop()
 
 
-class ОкноПоискаНомеров:
-    def __init__(self, менеджер: "МенеджерОкон", сервисБронирования: СервисБронирования,
-                 репозиторийНомеров: РепозиторийНомеров) -> None:
-        self.менеджер = менеджер
-        self.сервисБронирования = сервисБронирования
-        self.репозиторийНомеров = репозиторийНомеров
-        self.таблица: List[Номер] = []
-        self.даты: str = ""
-        self.категория: str = ""
-        self.поискВыполнен: bool = False
+class RoomSearchWindow:
+    def __init__(
+        self,
+        manager: "WindowManager",
+        booking_service: BookingService,
+        room_repository: RoomRepository,
+    ) -> None:
+        self.manager = manager
+        self.booking_service = booking_service
+        self.room_repository = room_repository
+        self.found_rooms: List[Room] = []
+        self.dates: str = ""
+        self.category: str = ""
+        self.search_performed: bool = False
 
-    def отрисовать(self) -> None:
+    def render(self) -> None:
         st.title("Поиск и подбор номера")
         st.caption("Система управления отелем")
 
-        колонка1, колонка2, колонка3 = st.columns(3)
-        заезд = колонка1.date_input("Дата заезда", value=date.today(), key="поиск_заезд")
-        выезд = колонка2.date_input("Дата выезда", value=date.today() + timedelta(days=1), key="поиск_выезд")
-        категория = колонка3.selectbox("Категория номера", self._категории(), key="поиск_категория")
+        column1, column2, column3 = st.columns(3)
+        check_in = column1.date_input("Дата заезда", value=date.today(), key="search_check_in")
+        check_out = column2.date_input(
+            "Дата выезда", value=date.today() + timedelta(days=1), key="search_check_out"
+        )
+        category = column3.selectbox(
+            "Категория номера", self._categories(), key="search_category"
+        )
 
         if st.button("Подобрать номер"):
-            self.нажатьПодобратьНомер(f"{заезд:%d.%m.%Y}|{выезд:%d.%m.%Y}", категория)
+            self.press_find_room(f"{check_in:%d.%m.%Y}|{check_out:%d.%m.%Y}", category)
 
-        if self.таблица:
-            ночей = количествоНочей(self.даты)
-            строки = [
+        if self.found_rooms:
+            nights = count_nights(self.dates)
+            rows = [
                 {
-                    "Номер": номер.номерКомнаты,
-                    "Категория": номер.категория.название,
-                    "Вместимость": номер.категория.вместимость,
-                    "Статус": номер.статус,
-                    "Стоимость за период": _деньги(номер.категория.базовыйТарифЗаСутки * ночей),
+                    "Номер": room.room_number,
+                    "Категория": room.category.name,
+                    "Вместимость": room.category.capacity,
+                    "Статус": room.status,
+                    "Стоимость за период": format_money(
+                        room.category.base_rate_per_night * nights
+                    ),
                 }
-                for номер in self.таблица
+                for room in self.found_rooms
             ]
-            st.table(строки)
-            ид = st.selectbox(
+            st.table(rows)
+            room_id = st.selectbox(
                 "Выберите номер",
-                [номер.идНомера for номер in self.таблица],
-                format_func=lambda и: f"Номер {self._поИд(и).номерКомнаты} ({self._поИд(и).категория.название})",
-                key="поиск_выбор",
+                [room.room_id for room in self.found_rooms],
+                format_func=lambda value: (
+                    f"Номер {self._find_by_id(value).room_number} "
+                    f"({self._find_by_id(value).category.name})"
+                ),
+                key="search_choice",
             )
             if st.button("Забронировать выбранный номер"):
-                self.выбратьНомер(self._поИд(ид))
-        elif self.поискВыполнен:
+                self.select_room(self._find_by_id(room_id))
+        elif self.search_performed:
             st.info("Подходящих свободных номеров нет.")
 
         if st.button("Назад"):
-            self.нажатьНазад()
+            self.press_back()
 
-    def _категории(self) -> List[str]:
-        названия = sorted({номер.категория.название for номер in self.репозиторийНомеров.номера})
-        return ["Все"] + названия
+    def _categories(self) -> List[str]:
+        names = sorted({room.category.name for room in self.room_repository.rooms})
+        return ["Все"] + names
 
-    def _поИд(self, идНомера: int) -> Номер:
-        return next(номер for номер in self.таблица if номер.идНомера == идНомера)
+    def _find_by_id(self, room_id: int) -> Room:
+        return next(room for room in self.found_rooms if room.room_id == room_id)
 
-    def нажатьПодобратьНомер(self, даты: str, кат: str) -> None:
+    def press_find_room(self, dates: str, category: str) -> None:
         try:
-            количествоНочей(даты)
-        except ValueError as ошибка:
-            st.error(str(ошибка))
+            count_nights(dates)
+        except ValueError as error:
+            st.error(str(error))
             return
-        self.даты = даты
-        self.категория = кат
-        self.таблица = self.сервисБронирования.найтиСвободныеНомера(даты, кат)
-        self.поискВыполнен = True
+        self.dates = dates
+        self.category = category
+        self.found_rooms = self.booking_service.find_available_rooms(dates, category)
+        self.search_performed = True
 
-    def выбратьНомер(self, номер: Номер) -> None:
-        сумма = номер.категория.базовыйТарифЗаСутки * количествоНочей(self.даты)
-        self.менеджер.показатьОкноОформления(номер, self.даты, сумма)
+    def select_room(self, room: Room) -> None:
+        amount = room.category.base_rate_per_night * count_nights(self.dates)
+        self.manager.show_booking_form(room, self.dates, amount)
 
-    def нажатьНазад(self) -> None:
-        self.менеджер.показатьГлавноеОкно()
+    def press_back(self) -> None:
+        self.manager.show_main_window()
 
 
-class ОкноОформленияБрони:
-    def __init__(self, менеджер: "МенеджерОкон", сервисБронирования: СервисБронирования) -> None:
-        self.менеджер = менеджер
-        self.сервисБронирования = сервисБронирования
-        self.номер: Optional[Номер] = None
-        self.даты: str = ""
-        self.сумма: float = 0.0
-        self.ошибка: str = ""
+class BookingFormWindow:
+    def __init__(
+        self, manager: "WindowManager", booking_service: BookingService
+    ) -> None:
+        self.manager = manager
+        self.booking_service = booking_service
+        self.room: Optional[Room] = None
+        self.dates: str = ""
+        self.amount: float = 0.0
+        self.error: str = ""
 
-    def открытьОкноОформления(self, номер: Номер, даты: str, сумма: float) -> None:
-        self.номер = номер
-        self.даты = даты
-        self.сумма = сумма
-        self.ошибка = ""
+    def open_booking_form(self, room: Room, dates: str, amount: float) -> None:
+        self.room = room
+        self.dates = dates
+        self.amount = amount
+        self.error = ""
 
-    def отрисовать(self) -> None:
+    def render(self) -> None:
         st.title("Оформление и оплата бронирования")
         st.caption("Система управления отелем")
-        if self.номер is None:
+        if self.room is None:
             st.info("Сначала выберите номер в окне поиска.")
             if st.button("На главную"):
-                self.нажатьОтмена()
+                self.press_cancel()
             return
 
-        колонка1, колонка2 = st.columns(2)
-        with колонка1:
+        column1, column2 = st.columns(2)
+        with column1:
             st.subheader("Данные гостя")
-            фио = st.text_input("ФИО гостя", key="бронь_фио")
-            телефон = st.text_input("Телефон", key="бронь_телефон")
-            email = st.text_input("Email", key="бронь_email")
-        with колонка2:
+            full_name = st.text_input("ФИО гостя", key="booking_full_name")
+            phone = st.text_input("Телефон", key="booking_phone")
+            email = st.text_input("Email", key="booking_email")
+        with column2:
             st.subheader("Оплата")
             st.markdown(
-                f"**Номер {self.номер.номерКомнаты} — {self.номер.категория.название} | "
-                f"Итого: {_деньги(self.сумма)}**"
+                f"**Номер {self.room.room_number} — {self.room.category.name} | "
+                f"Итого: {format_money(self.amount)}**"
             )
-            карта = st.text_input("Номер карты", key="бронь_карта")
-            st.text_input("Срок действия", placeholder="ММ/ГГ", key="бронь_срок")
-            st.text_input("CVC", type="password", key="бронь_cvc")
+            card = st.text_input("Номер карты", key="booking_card")
+            st.text_input("Срок действия", placeholder="ММ/ГГ", key="booking_expiry")
+            st.text_input("CVC", type="password", key="booking_cvc")
 
-        if self.ошибка:
-            st.error(self.ошибка)
+        if self.error:
+            st.error(self.error)
 
-        колонка3, колонка4 = st.columns(2)
-        if колонка3.button("Отмена"):
-            self.нажатьОтмена()
-        if колонка4.button("Оплатить и забронировать"):
-            гость = Гость(
-                идГостя=self._следующийИдГостя(),
-                фио=фио,
-                телефон=телефон,
+        column3, column4 = st.columns(2)
+        if column3.button("Отмена"):
+            self.press_cancel()
+        if column4.button("Оплатить и забронировать"):
+            guest = Guest(
+                guest_id=self._next_guest_id(),
+                full_name=full_name,
+                phone=phone,
                 email=email,
             )
-            self.нажатьОплатитьИЗабронировать(гость, карта)
+            self.press_pay_and_book(guest, card)
 
-    def _следующийИдГостя(self) -> int:
-        иды = [
-            бронь.гость.идГостя
-            for бронь in self.сервисБронирования.репозиторийБронирований.брони
-            if бронь.гость is not None
+    def _next_guest_id(self) -> int:
+        ids = [
+            booking.guest.guest_id
+            for booking in self.booking_service.booking_repository.bookings
+            if booking.guest is not None
         ]
-        return max(иды or [0]) + 1
+        return max(ids or [0]) + 1
 
-    def нажатьОплатитьИЗабронировать(self, гость: Гость, карта: str) -> None:
-        if not all([гость.фио.strip(), гость.телефон.strip(), гость.email.strip(), карта.strip()]):
-            self.ошибка = "Заполните данные гостя и номер карты."
+    def press_pay_and_book(self, guest: Guest, card: str) -> None:
+        if not all(
+            [
+                guest.full_name.strip(),
+                guest.phone.strip(),
+                guest.email.strip(),
+                card.strip(),
+            ]
+        ):
+            self.error = "Заполните данные гостя и номер карты."
             st.rerun()
             return
         try:
-            бронь = self.сервисБронирования.создатьБронирование(гость, self.номер, self.даты, карта)
-        except ValueError as ошибка:
-            self.ошибка = f"Ошибка оплаты: {ошибка}"
+            booking = self.booking_service.create_booking(
+                guest, self.room, self.dates, card
+            )
+        except ValueError as error:
+            self.error = f"Ошибка оплаты: {error}"
             st.rerun()
             return
-        self.менеджер.показатьОкноПодтверждения(бронь)
+        self.manager.show_confirmation(booking)
 
-    def нажатьОтмена(self) -> None:
-        self.менеджер.показатьГлавноеОкно()
+    def press_cancel(self) -> None:
+        self.manager.show_main_window()
 
 
-class ОкноПодтвержденияБрони:
-    def __init__(self, менеджер: "МенеджерОкон") -> None:
-        self.менеджер = менеджер
-        self.бронь: Optional[Бронирование] = None
+class BookingConfirmationWindow:
+    def __init__(self, manager: "WindowManager") -> None:
+        self.manager = manager
+        self.booking: Optional[Booking] = None
 
-    def показатьВаучер(self, бронь: Бронирование) -> None:
-        self.бронь = бронь
+    def show_voucher(self, booking: Booking) -> None:
+        self.booking = booking
 
-    def отрисовать(self) -> None:
+    def render(self) -> None:
         st.title("Подтверждение бронирования")
         st.caption("Система управления отелем")
-        if self.бронь is not None:
-            бронь = self.бронь
-            st.success(f"Бронирование №{бронь.идБрони} подтверждено")
-            st.write(f"Номер: {бронь.номер.номерКомнаты} ({бронь.номер.категория.название})")
-            st.write(f"Даты: {бронь.датаЗаезда} — {бронь.датаВыезда}")
-            st.write(f"Статус: {бронь.статусБрони} | Оплачено: {_деньги(бронь.итоговаяСтоимость)}")
+        if self.booking is not None:
+            booking = self.booking
+            st.success(f"Бронирование №{booking.booking_id} подтверждено")
+            st.write(
+                f"Номер: {booking.room.room_number} ({booking.room.category.name})"
+            )
+            st.write(f"Даты: {booking.check_in_date} — {booking.check_out_date}")
+            st.write(
+                f"Статус: {booking.booking_status} | "
+                f"Оплачено: {format_money(booking.total_cost)}"
+            )
         else:
             st.info("Бронирование не выбрано.")
         if st.button("Вернуться на главную"):
-            self.нажатьНаГлавную()
+            self.press_go_home()
 
-    def нажатьНаГлавную(self) -> None:
-        self.менеджер.показатьГлавноеОкно()
+    def press_go_home(self) -> None:
+        self.manager.show_main_window()
 
 
-class ОкноПанелиАдминистратора:
-    def __init__(self, менеджер: "МенеджерОкон", сервисБронирования: СервисБронирования,
-                 репозиторийБронирований: РепозиторийБронирований) -> None:
-        self.менеджер = менеджер
-        self.сервисБронирования = сервисБронирования
-        self.репозиторийБронирований = репозиторийБронирований
-        self.запрос: str = ""
+class AdminPanelWindow:
+    def __init__(
+        self,
+        manager: "WindowManager",
+        booking_service: BookingService,
+        booking_repository: BookingRepository,
+    ) -> None:
+        self.manager = manager
+        self.booking_service = booking_service
+        self.booking_repository = booking_repository
+        self.query: str = ""
 
-    def отрисовать(self) -> None:
-        _показать_flash()
+    def render(self) -> None:
+        show_flash()
         st.title("Панель администратора ресепшена")
-        запрос = st.text_input("ID бронирования или ФИО гостя", value=self.запрос, key="админ_запрос")
+        query = st.text_input(
+            "ID бронирования или ФИО гостя", value=self.query, key="admin_query"
+        )
         if st.button("Найти"):
-            self.запрос = запрос.strip()
+            self.query = query.strip()
 
-        брони = self._отфильтрованные()
-        if not брони:
+        bookings = self._filtered_bookings()
+        if not bookings:
             st.info("Бронирования не найдены.")
         else:
-            st.table([
-                {
-                    "ID Брони": бронь.идБрони,
-                    "Гость": бронь.гость.фио if бронь.гость else "—",
-                    "Номер": бронь.номер.номерКомнаты,
-                    "Даты": f"{бронь.датаЗаезда} - {бронь.датаВыезда}",
-                    "Статус": бронь.статусБрони,
-                }
-                for бронь in брони
-            ])
-            ид = st.selectbox(
-                "Выберите бронирование",
-                [бронь.идБрони for бронь in брони],
-                key="админ_выбор",
+            st.table(
+                [
+                    {
+                        "ID Брони": booking.booking_id,
+                        "Гость": booking.guest.full_name if booking.guest else "—",
+                        "Номер": booking.room.room_number,
+                        "Даты": f"{booking.check_in_date} - {booking.check_out_date}",
+                        "Статус": booking.booking_status,
+                    }
+                    for booking in bookings
+                ]
             )
-            колонка1, колонка2, колонка3 = st.columns(3)
-            if колонка1.button("Заселить гостя (Check-in)"):
-                self.нажатьЗаселитьГостя(ид)
-            if колонка2.button("Выселить гостя (Check-out)"):
-                self.нажатьВыселитьГостя(ид)
-            if колонка3.button("Отменить бронь"):
-                self.нажатьОтменитьБронь(ид)
+            booking_id = st.selectbox(
+                "Выберите бронирование",
+                [booking.booking_id for booking in bookings],
+                key="admin_choice",
+            )
+            column1, column2, column3 = st.columns(3)
+            if column1.button("Заселить гостя (Check-in)"):
+                self.press_check_in(booking_id)
+            if column2.button("Выселить гостя (Check-out)"):
+                self.press_check_out(booking_id)
+            if column3.button("Отменить бронь"):
+                self.press_cancel_booking(booking_id)
 
         if st.button("На главную"):
-            self.нажатьНаГлавную()
+            self.press_go_home()
 
-    def _отфильтрованные(self) -> List[Бронирование]:
-        брони = self.репозиторийБронирований.брони
-        if not self.запрос:
-            return брони
-        запрос = self.запрос.lower()
-        результат = []
-        for бронь in брони:
-            фио = (бронь.гость.фио if бронь.гость else "").lower()
-            if запрос in фио or запрос == str(бронь.идБрони):
-                результат.append(бронь)
-        return результат
+    def _filtered_bookings(self) -> List[Booking]:
+        bookings = self.booking_repository.bookings
+        if not self.query:
+            return bookings
+        query = self.query.lower()
+        result = []
+        for booking in bookings:
+            full_name = (booking.guest.full_name if booking.guest else "").lower()
+            if query in full_name or query == str(booking.booking_id):
+                result.append(booking)
+        return result
 
-    def _выполнить(self, действие, идБрони: int) -> None:
+    def _execute(self, action, booking_id: int) -> None:
         try:
-            действие(идБрони)
-            _flash("success", f"Бронирование №{идБрони} обновлено.")
-        except ValueError as ошибка:
-            _flash("error", str(ошибка))
+            action(booking_id)
+            set_flash("success", f"Бронирование №{booking_id} обновлено.")
+        except ValueError as error:
+            set_flash("error", str(error))
         st.rerun()
 
-    def нажатьЗаселитьГостя(self, идБрони: int) -> None:
-        self._выполнить(self.сервисБронирования.зарегистрироватьЗаезд, идБрони)
+    def press_check_in(self, booking_id: int) -> None:
+        self._execute(self.booking_service.register_check_in, booking_id)
 
-    def нажатьВыселитьГостя(self, идБрони: int) -> None:
-        self._выполнить(self.сервисБронирования.зарегистрироватьВыезд, идБрони)
+    def press_check_out(self, booking_id: int) -> None:
+        self._execute(self.booking_service.register_check_out, booking_id)
 
-    def нажатьОтменитьБронь(self, идБрони: int) -> None:
-        self._выполнить(self.сервисБронирования.отменитьБронирование, идБрони)
+    def press_cancel_booking(self, booking_id: int) -> None:
+        self._execute(self.booking_service.cancel_booking, booking_id)
 
-    def нажатьНаГлавную(self) -> None:
-        self.менеджер.показатьГлавноеОкно()
+    def press_go_home(self) -> None:
+        self.manager.show_main_window()
 
 
-class ОкноУправленияНомерами:
-    def __init__(self, менеджер: "МенеджерОкон", репозиторийНомеров: РепозиторийНомеров) -> None:
-        self.менеджер = менеджер
-        self.репозиторийНомеров = репозиторийНомеров
+class RoomManagementWindow:
+    def __init__(
+        self, manager: "WindowManager", room_repository: RoomRepository
+    ) -> None:
+        self.manager = manager
+        self.room_repository = room_repository
 
-    def отрисовать(self) -> None:
-        _показать_flash()
+    def render(self) -> None:
+        show_flash()
         st.title("Управление номерным фондом")
-        категории = self._категории()
+        categories = self._categories()
 
         st.subheader("Добавить физический номер")
-        if категории:
-            колонка1, колонка2 = st.columns(2)
-            номерКомнаты = колонка1.number_input("Номер комнаты", min_value=1, step=1, key="упр_номер")
-            название = колонка2.selectbox("Категория", list(категории.values()),
-                                          format_func=lambda к: к.название, key="упр_категория")
+        if categories:
+            column1, column2 = st.columns(2)
+            room_number = column1.number_input(
+                "Номер комнаты", min_value=1, step=1, key="management_room_number"
+            )
+            category = column2.selectbox(
+                "Категория",
+                list(categories.values()),
+                format_func=lambda item: item.name,
+                key="management_category",
+            )
             if st.button("Добавить номер"):
-                self.нажатьДобавитьНомер(int(номерКомнаты), категории[название.идКатегории])
+                self.press_add_room(int(room_number), categories[category.category_id])
         else:
             st.info("Сначала добавьте хотя бы один номер вместе с категорией.")
 
         st.divider()
         st.subheader("Изменить базовый тариф")
-        if категории:
-            название2 = st.selectbox("Категория номера", list(категории.values()),
-                                     format_func=lambda к: f"{к.название} (текущий тариф: {_деньги(к.базовыйТарифЗаСутки)})",
-                                     key="упр_категория_тариф")
-            цена = st.number_input("Новая стоимость за сутки (BYN)", min_value=0.0, step=50.0, key="упр_цена")
+        if categories:
+            category2 = st.selectbox(
+                "Категория номера",
+                list(categories.values()),
+                format_func=lambda item: (
+                    f"{item.name} (текущий тариф: {format_money(item.base_rate_per_night)})"
+                ),
+                key="management_rate_category",
+            )
+            price = st.number_input(
+                "Новая стоимость за сутки (BYN)",
+                min_value=0.0,
+                step=50.0,
+                key="management_price",
+            )
             if st.button("Сохранить тариф"):
-                self.нажатьИзменитьТариф(название2.идКатегории, float(цена))
+                self.press_change_rate(category2.category_id, float(price))
 
         st.divider()
         st.subheader("Номерной фонд")
-        st.table([
-            {
-                "Номер": номер.номерКомнаты,
-                "Категория": номер.категория.название,
-                "Вместимость": номер.категория.вместимость,
-                "Статус": номер.статус,
-                "Тариф за сутки": _деньги(номер.категория.базовыйТарифЗаСутки),
-            }
-            for номер in self.репозиторийНомеров.номера
-        ])
+        st.table(
+            [
+                {
+                    "Номер": room.room_number,
+                    "Категория": room.category.name,
+                    "Вместимость": room.category.capacity,
+                    "Статус": room.status,
+                    "Тариф за сутки": format_money(room.category.base_rate_per_night),
+                }
+                for room in self.room_repository.rooms
+            ]
+        )
 
         if st.button("На главную"):
-            self.нажатьНаГлавную()
+            self.press_go_home()
 
-    def _категории(self) -> Dict[int, КатегорияНомера]:
-        категории: Dict[int, КатегорияНомера] = {}
-        for номер in self.репозиторийНомеров.номера:
-            категории[номер.категория.идКатегории] = номер.категория
-        return категории
+    def _categories(self) -> Dict[int, RoomCategory]:
+        categories: Dict[int, RoomCategory] = {}
+        for room in self.room_repository.rooms:
+            categories[room.category.category_id] = room.category
+        return categories
 
-    def нажатьДобавитьНомер(self, номер: int, кат: КатегорияНомера) -> None:
+    def press_add_room(self, number: int, category: RoomCategory) -> None:
         try:
-            self.репозиторийНомеров.добавитьНомер(
-                Номер(идНомера=0, номерКомнаты=номер, статус="Свободен", категория=кат)
+            self.room_repository.add_room(
+                Room(
+                    room_id=0,
+                    room_number=number,
+                    status="Свободен",
+                    category=category,
+                )
             )
-            _flash("success", f"Номер {номер} добавлен.")
-        except ValueError as ошибка:
-            _flash("error", str(ошибка))
+            set_flash("success", f"Номер {number} добавлен.")
+        except ValueError as error:
+            set_flash("error", str(error))
         st.rerun()
 
-    def нажатьИзменитьТариф(self, идКат: int, цена: float) -> None:
-        обновлено = False
-        for номер in self.репозиторийНомеров.номера:
-            if номер.категория.идКатегории == идКат:
-                номер.категория.базовыйТарифЗаСутки = цена
-                обновлено = True
-        if обновлено:
-            _flash("success", f"Тариф категории обновлён: {_деньги(цена)}.")
+    def press_change_rate(self, category_id: int, price: float) -> None:
+        updated = False
+        for room in self.room_repository.rooms:
+            if room.category.category_id == category_id:
+                room.category.base_rate_per_night = price
+                updated = True
+        if updated:
+            set_flash("success", f"Тариф категории обновлён: {format_money(price)}.")
         else:
-            _flash("error", "Категория не найдена.")
+            set_flash("error", "Категория не найдена.")
         st.rerun()
 
-    def нажатьНаГлавную(self) -> None:
-        self.менеджер.показатьГлавноеОкно()
+    def press_go_home(self) -> None:
+        self.manager.show_main_window()
 
 
-class ОкноОтзыва:
-    def __init__(self, менеджер: "МенеджерОкон", сервисОтзывов: СервисОтзывов,
-                 репозиторийБронирований: РепозиторийБронирований) -> None:
-        self.менеджер = менеджер
-        self.сервисОтзывов = сервисОтзывов
-        self.репозиторийБронирований = репозиторийБронирований
-        self.идБрони: str = ""
+class ReviewWindow:
+    def __init__(
+        self,
+        manager: "WindowManager",
+        review_service: ReviewService,
+        booking_repository: BookingRepository,
+    ) -> None:
+        self.manager = manager
+        self.review_service = review_service
+        self.booking_repository = booking_repository
+        self.booking_id_text: str = ""
 
-    def отрисовать(self) -> None:
-        _показать_flash()
+    def render(self) -> None:
+        show_flash()
         st.title("Оставить отзыв о проживании")
-        self.идБрони = st.text_input("ID бронирования", value=self.идБрони, key="отзыв_ид")
-        оценка = st.slider("Оценка (1-5)", min_value=1, max_value=5, value=5, key="отзыв_оценка")
-        текст = st.text_area("Текст комментария", key="отзыв_текст")
-        колонка1, колонка2 = st.columns(2)
-        if колонка1.button("Отправить отзыв"):
-            self.нажатьОтправитьОтзыв(текст, оценка)
-        if колонка2.button("На главную"):
-            self.нажатьНаГлавную()
-
-    def нажатьОтправитьОтзыв(self, текст: str, оценка: int) -> None:
-        if not текст.strip():
-            _flash("error", "Введите текст отзыва.")
-            st.rerun()
-        автор: Optional[Гость] = None
-        if self.идБрони.strip().isdigit():
-            try:
-                автор = self.репозиторийБронирований.найтиБроньПоИд(int(self.идБрони)).гость
-            except ValueError:
-                автор = None
-        self.сервисОтзывов.сохранитьОтзыв(
-            Отзыв(идОтзыва=0, текстКомментария=текст.strip(), оценка=оценка, автор=автор)
+        self.booking_id_text = st.text_input(
+            "ID бронирования", value=self.booking_id_text, key="review_booking_id"
         )
-        _flash("success", "Спасибо, отзыв сохранён!")
+        rating = st.slider("Оценка (1-5)", min_value=1, max_value=5, value=5, key="review_rating")
+        text = st.text_area("Текст комментария", key="review_text")
+        column1, column2 = st.columns(2)
+        if column1.button("Отправить отзыв"):
+            self.press_submit_review(text, rating)
+        if column2.button("На главную"):
+            self.press_go_home()
+
+    def press_submit_review(self, text: str, rating: int) -> None:
+        if not text.strip():
+            set_flash("error", "Введите текст отзыва.")
+            st.rerun()
+            return
+        author: Optional[Guest] = None
+        if self.booking_id_text.strip().isdigit():
+            try:
+                author = self.booking_repository.find_booking_by_id(
+                    int(self.booking_id_text)
+                ).guest
+            except ValueError:
+                author = None
+        self.review_service.save_review(
+            Review(
+                review_id=0,
+                comment_text=text.strip(),
+                rating=rating,
+                author=author,
+            )
+        )
+        set_flash("success", "Спасибо, отзыв сохранён!")
         st.rerun()
 
-    def нажатьНаГлавную(self) -> None:
-        self.менеджер.показатьГлавноеОкно()
+    def press_go_home(self) -> None:
+        self.manager.show_main_window()
 
 
-class МенеджерОкон:
-    """Централизованное переключение экранов (Mediator / Navigator)."""
-
+class WindowManager:
     def __init__(self) -> None:
-        self.окна: Dict[str, object] = {}
-        self.текущее = "main"
+        self.windows: Dict[str, object] = {}
+        self.current = "main"
 
-    def зарегистрировать(self, ключ: str, окно: object) -> None:
-        self.окна[ключ] = окно
+    def register(self, key: str, window: object) -> None:
+        self.windows[key] = window
 
-    def показатьГлавноеОкно(self) -> None:
-        self.текущее = "main"
+    def show_main_window(self) -> None:
+        self.current = "main"
         st.rerun()
 
-    def показатьОкноПоиска(self) -> None:
-        self.текущее = "search"
+    def show_search_window(self) -> None:
+        self.current = "search"
         st.rerun()
 
-    def показатьОкноОформления(self, номер: Номер, даты: str = "", сумма: float = 0.0) -> None:
-        окно = self.окна["booking"]
-        окно.открытьОкноОформления(номер, даты, сумма)  # type: ignore[attr-defined]
-        self.текущее = "booking"
+    def show_booking_form(self, room: Room, dates: str = "", amount: float = 0.0) -> None:
+        window = self.windows["booking"]
+        window.open_booking_form(room, dates, amount)
+        self.current = "booking"
         st.rerun()
 
-    def показатьОкноПодтверждения(self, бронь: Бронирование) -> None:
-        окно = self.окна["confirmation"]
-        окно.показатьВаучер(бронь)  # type: ignore[attr-defined]
-        self.текущее = "confirmation"
+    def show_confirmation(self, booking: Booking) -> None:
+        window = self.windows["confirmation"]
+        window.show_voucher(booking)
+        self.current = "confirmation"
         st.rerun()
 
-    def показатьПанельАдминистратора(self) -> None:
-        self.текущее = "admin"
+    def show_admin_panel(self) -> None:
+        self.current = "admin"
         st.rerun()
 
-    def показатьОкноУправленияНомерами(self) -> None:
-        self.текущее = "rooms"
+    def show_room_management(self) -> None:
+        self.current = "rooms"
         st.rerun()
 
-    def показатьОкноОтзыва(self) -> None:
-        self.текущее = "review"
+    def show_review_window(self) -> None:
+        self.current = "review"
         st.rerun()
 
-    def отрисовать(self) -> None:
-        окно = self.окна.get(self.текущее) or self.окна["main"]
-        окно.отрисовать()  # type: ignore[attr-defined]
+    def render(self) -> None:
+        window = self.windows.get(self.current) or self.windows["main"]
+        window.render()

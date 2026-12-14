@@ -1,7 +1,3 @@
-"""Классы данных («data») из базовой диаграммы классов.
-
-Согласно разделу 12 отчёта, это «data»-классы: только поля, без бизнес-методов.
-"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -9,59 +5,59 @@ from typing import Optional
 
 
 @dataclass
-class Гость:
-    идГостя: int
-    фио: str
-    телефон: str
+class Guest:
+    guest_id: int
+    full_name: str
+    phone: str
     email: str
 
 
 @dataclass
-class Сотрудник:
-    идСотрудника: int
-    фио: str
-    должность: str
+class Employee:
+    employee_id: int
+    full_name: str
+    position: str
 
 
 @dataclass
-class Отзыв:
-    идОтзыва: int
-    текстКомментария: str
-    оценка: int
-    автор: Optional[Гость] = None
+class Review:
+    review_id: int
+    comment_text: str
+    rating: int
+    author: Optional[Guest] = None
 
 
 @dataclass
-class КатегорияНомера:
-    идКатегории: int
-    название: str
-    базовыйТарифЗаСутки: float
-    вместимость: int
+class RoomCategory:
+    category_id: int
+    name: str
+    base_rate_per_night: float
+    capacity: int
 
 
 @dataclass
-class Номер:
-    идНомера: int
-    номерКомнаты: int
-    статус: str
-    категория: КатегорияНомера
+class Room:
+    room_id: int
+    room_number: int
+    status: str
+    category: RoomCategory
 
 
 @dataclass
-class Платеж:
-    идПлатежа: int
-    сумма: float
-    датаТранзакции: str
-    статусОплаты: str
+class Payment:
+    payment_id: int
+    amount: float
+    transaction_date: str
+    payment_status: str
 
 
 @dataclass
-class Бронирование:
-    идБрони: int
-    датаЗаезда: str
-    датаВыезда: str
-    итоговаяСтоимость: float
-    статусБрони: str
-    номер: Номер
-    чекОплаты: Optional[Платеж] = None
-    гость: Optional[Гость] = None
+class Booking:
+    booking_id: int
+    check_in_date: str
+    check_out_date: str
+    total_cost: float
+    booking_status: str
+    room: Room
+    payment_receipt: Optional[Payment] = None
+    guest: Optional[Guest] = None

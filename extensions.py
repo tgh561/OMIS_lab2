@@ -1,9 +1,3 @@
-"""Классы направлений развития (раздел 8 отчёта).
-
-Направление 1: интеграция с внешними агрегаторами (Channel Manager).
-Направление 2: динамическое ценообразование (AI Yield Management).
-Направление 3: электронные мобильные ключи (Smart Lock / NFC).
-"""
 from __future__ import annotations
 
 import uuid
@@ -12,141 +6,133 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import List, Optional
 
-from interfaces import (
-    ИнтерфейсСервисаБронирования,
-    СервисВыдачиКлючей,
-    СтратегияРасчетаЦены,
-)
-from models import Бронирование, Гость, Номер
-from services import РепозиторийНомеров, количествоНочей
+from interfaces import BookingServiceInterface, KeyIssuingService, PricingStrategy
+from models import Booking, Guest, Room
+from services import RoomRepository, count_nights
 
 
-# ---------------------------------------------------------------- направление 1
-
-class ИнтерфейсВнешнегоАгрегатора(ABC):
+class ExternalAggregatorInterface(ABC):
     @abstractmethod
-    def обновитьКвотуНомеров(self, идНомера: int, статус: str) -> bool:
+    def update_room_quota(self, room_id: int, status: str) -> bool:
         ...
 
 
-class АдаптерОстровок(ИнтерфейсВнешнегоАгрегатора):
-    def __init__(self, ключОстровок: str = "", токенАвторизации: str = "") -> None:
-        self.ключОстровок = ключОстровок
-        self.токенАвторизации = токенАвторизации
+class OstrovokAdapter(ExternalAggregatorInterface):
+    def __init__(self, ostrovok_key: str = "", auth_token: str = "") -> None:
+        self.ostrovok_key = ostrovok_key
+        self.auth_token = auth_token
 
-    def обновитьКвотуНомеров(self, идНомера: int, статус: str) -> bool:
+    def update_room_quota(self, room_id: int, status: str) -> bool:
         return True
 
 
-class АдаптерБукинг(ИнтерфейсВнешнегоАгрегатора):
-    def __init__(self, ключБукинг: str = "", токенАвторизации: str = "") -> None:
-        self.ключБукинг = ключБукинг
-        self.токенАвторизации = токенАвторизации
+class BookingComAdapter(ExternalAggregatorInterface):
+    def __init__(self, booking_key: str = "", auth_token: str = "") -> None:
+        self.booking_key = booking_key
+        self.auth_token = auth_token
 
-    def обновитьКвотуНомеров(self, идНомера: int, статус: str) -> bool:
+    def update_room_quota(self, room_id: int, status: str) -> bool:
         return True
 
 
-class СинхронизирующийСервисБронирования(ИнтерфейсСервисаБронирования):
-    """Декоратор над базовым сервисом бронирования (направление 1)."""
-
+class AggregatorSyncBookingService(BookingServiceInterface):
     def __init__(
         self,
-        базовыйСервис: ИнтерфейсСервисаБронирования,
-        внешниеАгрегаторы: Optional[List[ИнтерфейсВнешнегоАгрегатора]] = None,
+        base_service: BookingServiceInterface,
+        external_aggregators: Optional[List[ExternalAggregatorInterface]] = None,
     ) -> None:
-        self.базовыйСервис = базовыйСервис
-        self.внешниеАгрегаторы = внешниеАгрегаторы or []
+        self.base_service = base_service
+        self.external_aggregators = external_aggregators or []
 
-    def уведомитьАгрегаторы(self, идНомера: int, статус: str) -> None:
-        for агрегатор in self.внешниеАгрегаторы:
-            агрегатор.обновитьКвотуНомеров(идНомера, статус)
+    def notify_aggregators(self, room_id: int, status: str) -> None:
+        for aggregator in self.external_aggregators:
+            aggregator.update_room_quota(room_id, status)
 
-    def найтиСвободныеНомера(self, даты: str, кат: str) -> List[Номер]:
-        return self.базовыйСервис.найтиСвободныеНомера(даты, кат)
+    def find_available_rooms(self, dates: str, category: str) -> List[Room]:
+        return self.base_service.find_available_rooms(dates, category)
 
-    def создатьБронирование(self, гость: Гость, номер: Номер, даты: str, карта: str) -> Бронирование:
-        бронь = self.базовыйСервис.создатьБронирование(гость, номер, даты, карта)
-        self.уведомитьАгрегаторы(номер.идНомера, "Забронирован")
-        return бронь
+    def create_booking(
+        self, guest: Guest, room: Room, dates: str, card: str
+    ) -> Booking:
+        booking = self.base_service.create_booking(guest, room, dates, card)
+        self.notify_aggregators(room.room_id, "Забронирован")
+        return booking
 
-    def отменитьБронирование(self, идБрони: int) -> None:
-        self.базовыйСервис.отменитьБронирование(идБрони)
-        self.уведомитьАгрегаторы(идБрони, "Свободен")
+    def cancel_booking(self, booking_id: int) -> None:
+        self.base_service.cancel_booking(booking_id)
+        self.notify_aggregators(booking_id, "Свободен")
 
-    def зарегистрироватьЗаезд(self, идБрони: int) -> None:
-        self.базовыйСервис.зарегистрироватьЗаезд(идБрони)
-        self.уведомитьАгрегаторы(идБрони, "Занят")
+    def register_check_in(self, booking_id: int) -> None:
+        self.base_service.register_check_in(booking_id)
+        self.notify_aggregators(booking_id, "Занят")
 
-    def зарегистрироватьВыезд(self, идБрони: int) -> None:
-        self.базовыйСервис.зарегистрироватьВыезд(идБрони)
-        self.уведомитьАгрегаторы(идБрони, "На уборке")
+    def register_check_out(self, booking_id: int) -> None:
+        self.base_service.register_check_out(booking_id)
+        self.notify_aggregators(booking_id, "На уборке")
 
-
-# ---------------------------------------------------------------- направление 2
 
 @dataclass
-class КоэффициентСезонности:
-    названиеСезона: str
-    множительЦены: float
+class SeasonalityCoefficient:
+    season_name: str
+    price_multiplier: float
 
 
-class АнализаторСпросаИЗагрузки:
+class DemandLoadAnalyzer:
     def __init__(
         self,
-        репозиторийНомеров: Optional[РепозиторийНомеров] = None,
-        сезонныеКоэффициенты: Optional[List[КоэффициентСезонности]] = None,
+        room_repository: Optional[RoomRepository] = None,
+        seasonality_coefficients: Optional[List[SeasonalityCoefficient]] = None,
     ) -> None:
-        self.репозиторийНомеров = репозиторийНомеров
-        self.сезонныеКоэффициенты = сезонныеКоэффициенты or []
+        self.room_repository = room_repository
+        self.seasonality_coefficients = seasonality_coefficients or []
 
-    def вычислитьПроцентЗагрузки(self, даты: str) -> float:
-        if not self.репозиторийНомеров or not self.репозиторийНомеров.номера:
+    def calculate_occupancy_percent(self, dates: str) -> float:
+        if not self.room_repository or not self.room_repository.rooms:
             return 0.0
-        заняты = sum(1 for номер in self.репозиторийНомеров.номера if номер.статус != "Свободен")
-        return round(100 * заняты / len(self.репозиторийНомеров.номера), 2)
+        occupied = sum(
+            1 for room in self.room_repository.rooms if room.status != "Свободен"
+        )
+        return round(100 * occupied / len(self.room_repository.rooms), 2)
 
-    def получитьИтоговыйМножитель(self, даты: str) -> float:
-        if not self.сезонныеКоэффициенты:
+    def get_final_multiplier(self, dates: str) -> float:
+        if not self.seasonality_coefficients:
             return 1.0
-        множитель = 1.0
-        for коэффициент in self.сезонныеКоэффициенты:
-            множитель *= коэффициент.множительЦены
-        return round(множитель, 2)
+        multiplier = 1.0
+        for coefficient in self.seasonality_coefficients:
+            multiplier *= coefficient.price_multiplier
+        return round(multiplier, 2)
 
 
-class ДинамическийРасчетЦены(СтратегияРасчетаЦены):
-    def __init__(self, анализаторСпроса: АнализаторСпросаИЗагрузки) -> None:
-        self.анализаторСпроса = анализаторСпроса
+class DynamicPriceCalculator(PricingStrategy):
+    def __init__(self, demand_analyzer: DemandLoadAnalyzer) -> None:
+        self.demand_analyzer = demand_analyzer
 
-    def рассчитатьСтоимость(self, номер: Номер, даты: str) -> float:
-        базоваяСтоимость = номер.категория.базовыйТарифЗаСутки * количествоНочей(даты)
-        return round(базоваяСтоимость * self.анализаторСпроса.получитьИтоговыйМножитель(даты), 2)
+    def calculate_price(self, room: Room, dates: str) -> float:
+        base_price = room.category.base_rate_per_night * count_nights(dates)
+        return round(base_price * self.demand_analyzer.get_final_multiplier(dates), 2)
 
-
-# ---------------------------------------------------------------- направление 3
 
 @dataclass
-class МобильныйКлюч:
-    криптоТокен: str
-    срокДействияДо: str
+class MobileKey:
+    crypto_token: str
+    valid_until: str
 
 
-class СервисМобильныхКлючей(СервисВыдачиКлючей):
+class MobileKeyService(KeyIssuingService):
     def __init__(self) -> None:
-        self.отправленныеКлючи: dict[str, МобильныйКлюч] = {}
+        self.sent_keys: dict[str, MobileKey] = {}
 
-    def выдатьКлюч(self, идНомера: int, гость: Гость) -> str:
-        ключ = self.сгенерироватьТокенNFC(идНомера)
-        self.отправитьКлючВПриложение(гость.телефон, ключ)
-        return ключ.криптоТокен
+    def issue_key(self, room_id: int, guest: Guest) -> str:
+        key = self.generate_nfc_token(room_id)
+        self.send_key_to_app(guest.phone, key)
+        return key.crypto_token
 
-    def сгенерироватьТокенNFC(self, идНомера: int) -> МобильныйКлюч:
-        return МобильныйКлюч(
-            криптоТокен=f"NFC-{идНомера:03d}-{uuid.uuid4().hex[:8].upper()}",
-            срокДействияДо=(datetime.now() + timedelta(days=7)).strftime("%d.%m.%Y"),
+    def generate_nfc_token(self, room_id: int) -> MobileKey:
+        return MobileKey(
+            crypto_token=f"NFC-{room_id:03d}-{uuid.uuid4().hex[:8].upper()}",
+            valid_until=(datetime.now() + timedelta(days=7)).strftime("%d.%m.%Y"),
         )
 
-    def отправитьКлючВПриложение(self, телефон: str, ключ: МобильныйКлюч) -> bool:
-        self.отправленныеКлючи[телефон] = ключ
+    def send_key_to_app(self, phone: str, key: MobileKey) -> bool:
+        self.sent_keys[phone] = key
         return True

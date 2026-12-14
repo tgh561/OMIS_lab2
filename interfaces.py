@@ -1,50 +1,46 @@
-"""Интерфейсы («interface») из базовой диаграммы классов.
-
-Реализованы через abc.ABC / @abstractmethod, как рекомендует раздел 12 отчёта.
-"""
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from typing import List
 
-from models import Бронирование, Гость, Номер, Платеж
+from models import Booking, Guest, Payment, Room
 
 
-class ИнтерфейсСервисаБронирования(ABC):
+class BookingServiceInterface(ABC):
     @abstractmethod
-    def найтиСвободныеНомера(self, даты: str, кат: str) -> List[Номер]:
+    def find_available_rooms(self, dates: str, category: str) -> List[Room]:
         ...
 
     @abstractmethod
-    def создатьБронирование(self, гость: Гость, номер: Номер, даты: str, карта: str) -> Бронирование:
+    def create_booking(self, guest: Guest, room: Room, dates: str, card: str) -> Booking:
         ...
 
     @abstractmethod
-    def отменитьБронирование(self, идБрони: int) -> None:
+    def cancel_booking(self, booking_id: int) -> None:
         ...
 
     @abstractmethod
-    def зарегистрироватьЗаезд(self, идБрони: int) -> None:
+    def register_check_in(self, booking_id: int) -> None:
         ...
 
     @abstractmethod
-    def зарегистрироватьВыезд(self, идБрони: int) -> None:
+    def register_check_out(self, booking_id: int) -> None:
         ...
 
 
-class СервисВыдачиКлючей(ABC):
+class KeyIssuingService(ABC):
     @abstractmethod
-    def выдатьКлюч(self, идНомера: int, гость: Гость) -> str:
+    def issue_key(self, room_id: int, guest: Guest) -> str:
         ...
 
 
-class СтратегияРасчетаЦены(ABC):
+class PricingStrategy(ABC):
     @abstractmethod
-    def рассчитатьСтоимость(self, номер: Номер, даты: str) -> float:
+    def calculate_price(self, room: Room, dates: str) -> float:
         ...
 
 
-class ПлатежныйШлюз(ABC):
+class PaymentGateway(ABC):
     @abstractmethod
-    def провестиОплату(self, сумма: float, карта: str) -> Платеж:
+    def process_payment(self, amount: float, card: str) -> Payment:
         ...
