@@ -48,9 +48,3 @@
 направления развития) и 7 экранов с навигацией через `МенеджерОкон`.
 Данные хранятся в памяти, полноценная бизнес-логика не реализовывалась.
 
-```bash
-cd hotel_app
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-streamlit run main.py
-```
