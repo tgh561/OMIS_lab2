@@ -3,8 +3,8 @@ from __future__ import annotations
 from models import Booking, Guest, Room, RoomCategory
 from services import (
     BOOKING_CHECKED_IN,
+    STATUS_AVAILABLE,
     STATUS_BOOKED,
-    STATUS_OCCUPIED,
     BasePriceCalculator,
     BankPaymentGateway,
     BookingRepository,
@@ -81,16 +81,12 @@ class SystemConfigurator:
         )
 
         room101 = Room(
-            room_id=101, room_number=101, status=STATUS_BOOKED, category=standard
-        )
-        room102 = Room(
-            room_id=102, room_number=102, status="Свободен", category=standard
+            room_id=101, room_number=101, status=STATUS_AVAILABLE, category=standard
         )
         room204 = Room(
-            room_id=204, room_number=204, status=STATUS_OCCUPIED, category=suite
+            room_id=204, room_number=204, status=STATUS_AVAILABLE, category=suite
         )
-        room205 = Room(room_id=205, room_number=205, status="Свободен", category=suite)
-        for room in (room101, room102, room204, room205):
+        for room in (room101, room204):
             room_repository.add_room(room)
 
         guest1 = Guest(

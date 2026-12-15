@@ -261,7 +261,6 @@ class BookingConfirmationWindow:
             st.write(
                 f"Номер: {booking.room.room_number} ({booking.room.category.name})"
             )
-            st.write(f"Даты: {booking.check_in_date} — {booking.check_out_date}")
             st.write(
                 f"Статус: {booking.booking_status} | "
                 f"Оплачено: {format_money(booking.total_cost)}"
